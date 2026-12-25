@@ -330,12 +330,14 @@ func run(path string, c dispatch.FleetConfig) error {
 				demands[key] = d
 			}
 			assignments := broker.Assignments()
+			var completed []usage.Record
 			for _, a := range assignments {
 				if a.Phase == fleet.Complete {
-					if e = usage.Append(c.StatusDir, usage.Record{ID: a.ID, Scope: a.ScopeURL, Label: a.Label, Reserved: a.ReservedAt, Completed: a.CompletedAt, Resources: a.Resources, CPUs: a.Profile.CPUs, MemoryMiB: a.Profile.MemoryMiB}); e != nil {
-						return fmt.Errorf("usage persistence failed")
-					}
+					completed = append(completed, usage.Record{ID: a.ID, Scope: a.ScopeURL, Label: a.Label, Reserved: a.ReservedAt, Completed: a.CompletedAt, Resources: a.Resources, CPUs: a.Profile.CPUs, MemoryMiB: a.Profile.MemoryMiB})
 				}
+			}
+			if e = usage.AppendBatch(c.StatusDir, completed); e != nil {
+				return fmt.Errorf("usage persistence failed")
 			}
 			initialized := map[string]bool{}
 			for key := range polls {

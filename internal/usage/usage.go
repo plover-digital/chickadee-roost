@@ -48,30 +48,55 @@ func Load(dir string) ([]Record, error) {
 	return records, nil
 }
 func Append(dir string, record Record) error {
-	if !record.Resources.Valid() {
-		return errors.New("invalid resource summary")
+	return AppendBatch(dir, []Record{record})
+}
+
+// AppendBatch applies one reconciliation in order. The broker is the sole
+// writer. Replaying completed assignments requires one read and no writes.
+func AppendBatch(dir string, batch []Record) error {
+	if len(batch) == 0 {
+		return nil
 	}
-	if record.ID == "" || record.Scope == "" || record.Label == "" || record.Reserved.IsZero() || record.Completed.Before(record.Reserved) || record.Completed.Sub(record.Reserved) > 25*time.Hour {
-		return errors.New("invalid usage interval")
+	for _, record := range batch {
+		if !record.Resources.Valid() {
+			return errors.New("invalid resource summary")
+		}
+		if record.ID == "" || record.Scope == "" || record.Label == "" || record.Reserved.IsZero() || record.Completed.Before(record.Reserved) || record.Completed.Sub(record.Reserved) > 25*time.Hour {
+			return errors.New("invalid usage interval")
+		}
 	}
-	records, err := Load(dir)
+	kept, err := Load(dir)
 	if err != nil {
 		return err
 	}
-	kept := []Record{}
-	cutoff := record.Completed.AddDate(0, 0, -30)
-	for _, old := range records {
-		if old.ID == record.ID {
-			return nil
-		}
-		if !old.Completed.Before(cutoff) {
-			kept = append(kept, old)
-		}
+	seen := make(map[string]bool, len(kept))
+	for _, old := range kept {
+		seen[old.ID] = true
 	}
-	if len(kept) >= 10000 {
-		return errors.New("usage store capacity reached")
+	changed := false
+	for _, record := range batch {
+		if seen[record.ID] {
+			continue
+		}
+		cutoff := record.Completed.AddDate(0, 0, -30)
+		live := kept[:0]
+		for _, old := range kept {
+			if old.Completed.Before(cutoff) {
+				delete(seen, old.ID)
+				continue
+			}
+			live = append(live, old)
+		}
+		if len(live) >= 10000 {
+			return errors.New("usage store capacity reached")
+		}
+		kept = append(live, record)
+		seen[record.ID] = true
+		changed = true
 	}
-	kept = append(kept, record)
+	if !changed {
+		return nil
+	}
 	b, err := json.Marshal(kept)
 	if err != nil {
 		return err

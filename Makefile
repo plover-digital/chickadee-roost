@@ -1,5 +1,5 @@
 # Keep CI and release builds on the reviewed security baseline.
-override export GOTOOLCHAIN := go1.26.11
+override export GOTOOLCHAIN := go1.26.12
 GOVULNCHECK_VERSION := v1.9.0
 
 .PHONY: build test release vulncheck
