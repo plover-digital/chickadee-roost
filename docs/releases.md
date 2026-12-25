@@ -1,9 +1,12 @@
 # Release security checks and rollout
 
-The reference toolchain and minimum module version are Go 1.26.11. The Makefile
-pins `GOTOOLCHAIN=go1.26.11`; CI installs that exact release. Update these together
+The reference toolchain and minimum module version are Go 1.26.12. The Makefile
+pins `GOTOOLCHAIN=go1.26.12`; CI installs that exact release. Update these together
 with `go.mod`, the metadata validator and README when reviewing a newer baseline.
 The pinned scanner is `golang.org/x/vuln/cmd/govulncheck@v1.9.0`.
+
+The 1.26.12 pin addresses the standard library findings from the release scan
+(GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052).
 
 On 2026-11-15, the [official release history](https://go.dev/doc/devel/release)
 listed 1.26.11 and 1.27.4 as patched supported releases. They fix
@@ -114,12 +117,12 @@ trusts them. Rebuild both the broker and website. Existing deployments using a
 historical accepted application must rebuild that exact source and dependency
 graph; current-main release artifacts are not a substitute for that provenance.
 The historical broker recipe retains its original Go 1.26.3 reproduction step
-and now compiles its candidate with Go 1.26.11 (GO-2026-6859). Operators need a
+and now compiles its candidate with Go 1.26.12. Operators need a
 newly reviewed recipe revision, because the recipe's provenance changes. No protocol, configuration, journal
 format or deployment ordering changes are introduced. Deployments remain an
 operator-controlled action after concrete build and vulnerability evidence.
 
-Make entrypoints use an override export for exact Go 1.26.11, including when
+Make entrypoints use an override export for exact Go 1.26.12, including when
 `GOTOOLCHAIN=auto` is inherited or passed on the make command line. The module
 minimum/suggested version alone does not reject an older vulnerable 1.27.x such as Go 1.27.3.
 Direct Go callers must explicitly select a patched compiler. The historical
