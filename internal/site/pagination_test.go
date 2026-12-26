@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -66,23 +67,51 @@ func TestAllRepositoriesPagination(t *testing.T) {
 	}
 }
 
-func TestDashboardInventoryBound(t *testing.T) {
+func TestLargeRepositoryInventory(t *testing.T) {
 	s := fixture(t)
-	s.sessions["session"] = session{User: User{7, "tester"}, Token: "fixture", Expires: time.Now().Add(time.Hour)}
+	v := session{User: User{7, "tester"}, Token: "fixture", CSRF: "csrf", Expires: time.Now().Add(time.Hour)}
+	s.sessions["session"] = v
+	const total = 1101
 	s.http.Transport = transport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/user/installations" {
-			return response(`{"total_count":1,"installations":[{"id":8,"app_id":42,"account":{"id":7,"type":"User"}}]}`), nil
+			return response(`{"total_count":1,"installations":[{"id":8,"app_id":42,"account":{"id":7,"login":"tester","type":"User"},"permissions":{"administration":"write"}}]}`), nil
 		}
-		if r.URL.Query().Get("page") != "1" {
-			t.Fatal("read beyond inventory bound")
+		page, err := strconv.Atoi(r.URL.Query().Get("page"))
+		if err != nil || page < 1 || page > 12 {
+			t.Fatal("unexpected repository page")
 		}
-		return response(repositoryPage(1, 100, 501)), nil
+		return response(repositoryPage(100*(page-1)+1, min(100*page, total), total)), nil
 	})
-	req := httptest.NewRequest("GET", "/dashboard", nil)
+	choices, err := s.choices(t.Context(), v)
+	if err != nil || len(choices) != total-1 || choices[len(choices)-1].Repository.ID != total {
+		t.Fatal("missing later choices", err)
+	}
+	req := httptest.NewRequest("POST", "/enroll", strings.NewReader("csrf=csrf&installation_id=8&repository_id=1101"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "https://chickadee.run")
 	req.AddCookie(&http.Cookie{Name: "__Host-chickadee-session", Value: "session"})
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, req)
-	if body := rec.Body.String(); !strings.Contains(body, "up to 500 repositories") || strings.Contains(body, "Sign in with GitHub") {
-		t.Fatal("inventory bound reported as authentication failure")
+	if rec.Code != 303 || len(s.enrollments) != 1 || s.enrollments[0].Repository.ID != total {
+		t.Fatal("late enrollment failed", rec.Code)
+	}
+	remaining := len(repositoryPage(1, 100, total))
+	if got, err := s.installationRepositories(t.Context(), v.Token, 8, &remaining); err != errRepositoryLimit || got != nil {
+		t.Fatal("accepted partial inventory on budget exhaustion", err)
+	}
+}
+
+func TestLargeAllRepositoryUsage(t *testing.T) {
+	now := time.Now()
+	a := AccountUsage{ObservedAt: now, InstallationID: 8, AccountID: 7, AccountType: "Organization", RepositorySelection: "all"}
+	for id := int64(1); id <= 1101; id++ {
+		a.RepositoryIDs = append(a.RepositoryIDs, id)
+	}
+	if !validAccountUsage([]AccountUsage{a}, now) {
+		t.Fatal("all repositories rejected")
+	}
+	a.RepositorySelection = ""
+	if validAccountUsage([]AccountUsage{a}, now) {
+		t.Fatal("explicit selection limit lost")
 	}
 }

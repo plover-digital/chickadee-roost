@@ -4,10 +4,39 @@
 No service is restarted here. Review/validate output, drain the controller, then
 install it. Neither user tokens nor App tokens are written or printed.
 """
-import argparse, copy, importlib.util, json, os, pathlib, re, urllib.request
+import argparse, copy, importlib.util, json, os, pathlib, re, time, urllib.request
 
 spec=importlib.util.spec_from_file_location('setup_app',pathlib.Path(__file__).with_name('setup-app.py'))
 setup=importlib.util.module_from_spec(spec);spec.loader.exec_module(setup)
+
+def installation_repositories(api, token):
+    """Stream validated pages. Exhaustion of a work budget is never revocation."""
+    deadline = time.monotonic() + 45
+    remaining = 64 << 20
+    seen = set()
+    total = None
+    page = 1
+    while True:
+        listing = api('/installation/repositories?per_page=100&page='+str(page), token=token)
+        remaining -= len(json.dumps(listing, separators=(',', ':')).encode())
+        if remaining < 0 or time.monotonic() > deadline:
+            raise RuntimeError('repository discovery exceeded time or data budget')
+        rows = listing['repositories']
+        count = listing.get('total_count')
+        if type(count) is not int or count < 0 or (page > 1 and total != count):
+            raise ValueError('invalid repository count')
+        total = count
+        if not isinstance(rows, list) or len(rows) != min(100, total-len(seen)):
+            raise ValueError('incomplete repository page')
+        for row in rows:
+            rid = row['id']
+            if type(rid) is not int or rid <= 0 or rid in seen:
+                raise ValueError('invalid repository identity')
+            seen.add(rid)
+        yield from rows
+        if len(seen) == total:
+            return
+        page += 1
 
 def requested_profiles(c, request, profile_catalog=None):
     template=profile_catalog or c.get('profiles') or c['scopes']['primary']['profiles']
@@ -195,13 +224,12 @@ def main():
         permissions['members']='read'
     token=setup.api('/app/installations/'+str(iid)+'/access_tokens','POST',jwt,{'permissions':permissions})['token']
     repo=None;repositories=[]
-    for page in range(1,11):
-        listing=setup.api('/installation/repositories?per_page=100&page='+str(page),token=token)
-        repositories.extend(listing['repositories'])
-        for item in listing['repositories']:
-            if item['id']==rid:repo=item
-        if (repo is not None and request.get('organization_access') is None) or len(listing['repositories'])<100:break
-    else:raise ValueError('installation repository inventory exceeds limit')
+    for item in installation_repositories(setup.api, token):
+        if request.get('organization_access') is not None:
+            repositories.append(item)
+        if item['id']==rid:
+            repo=item
+            if request.get('organization_access') is None:break
     if repo is None:
         if request.get('organization_access') is None:raise ValueError('repository not selected for this App installation')
         repo=request['repository'] # Legacy enrollment anchor; organization policy is verified independently below.

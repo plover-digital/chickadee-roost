@@ -69,7 +69,7 @@ func validAccountUsage(entries []AccountUsage, now time.Time) bool {
 		if a.RepositorySelection != "" && (a.RepositorySelection != "all" || a.AccountType != "Organization") {
 			return false
 		}
-		if a.InstallationID <= 0 || a.AccountID <= 0 || (a.AccountType != "User" && a.AccountType != "Organization") || len(a.RepositoryIDs) == 0 || len(a.RepositoryIDs) > 100 || a.AccountType == "User" && len(a.RepositoryIDs) != 1 || !validUsage(a.Usage, now) {
+		if a.InstallationID <= 0 || a.AccountID <= 0 || (a.AccountType != "User" && a.AccountType != "Organization") || len(a.RepositoryIDs) == 0 || (a.RepositorySelection != "all" && len(a.RepositoryIDs) > 100) || a.AccountType == "User" && len(a.RepositoryIDs) != 1 || !validUsage(a.Usage, now) {
 			return false
 		}
 		repos := map[int64]bool{}

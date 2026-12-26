@@ -327,6 +327,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.oauth+"/login/oauth/authorize?"+q.Encode(), http.StatusFound)
 }
 func (s *Server) fetch(ctx context.Context, path, token string, out any) error {
+	return s.fetchBounded(ctx, path, token, out, nil)
+}
+
+func (s *Server) fetchBounded(ctx context.Context, path, token string, out any, remaining *int) error {
 	req, e := http.NewRequestWithContext(ctx, "GET", s.api+path, nil)
 	if e != nil {
 		return errors.New("GitHub request unavailable")
@@ -337,6 +341,9 @@ func (s *Server) fetch(ctx context.Context, path, token string, out any) error {
 	req.Header.Set("User-Agent", "chickadee-onboarding")
 	res, e := s.http.Do(req)
 	if e != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errors.New("GitHub unavailable")
 	}
 	defer res.Body.Close()
@@ -355,6 +362,12 @@ func (s *Server) fetch(ctx context.Context, path, token string, out any) error {
 		return githubStatusError(res.StatusCode)
 	}
 	b, e := io.ReadAll(io.LimitReader(res.Body, (2<<20)+1))
+	if remaining != nil {
+		*remaining -= len(b)
+		if *remaining < 0 {
+			return errRepositoryLimit
+		}
+	}
 	if e != nil || len(b) > 2<<20 || json.Unmarshal(b, out) != nil {
 		return errors.New("GitHub response invalid")
 	}
@@ -432,13 +445,14 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	s.render(w, page{Title: "Connect your repositories", Message: "Continue with GitHub to verify your identity and see the repositories available to this App. Installing the App does not automatically activate a runner pool during the beta."})
 }
 
-const maxDashboardRepositories = 500
+// Bound work by the GitHub data transferred, independently of repository count.
+const repositoryByteBudget = 64 << 20
 
-var errRepositoryLimit = errors.New("repository inventory exceeds dashboard limit")
+var errRepositoryLimit = errors.New("repository discovery exceeded its data budget")
 
 // Fetch the complete inventory before checking admin access or agent scope.
 // A failed or inconsistent page must never look like a removed repository.
-func (s *Server) installationRepositories(ctx context.Context, token string, id int64, remaining int) ([]Repository, error) {
+func (s *Server) installationRepositories(ctx context.Context, token string, id int64, remaining *int) ([]Repository, error) {
 	const pageSize = 100
 	var out []Repository
 	seen := make(map[int64]bool)
@@ -449,16 +463,13 @@ func (s *Server) installationRepositories(ctx context.Context, token string, id 
 			Repositories []Repository `json:"repositories"`
 		}
 		path := fmt.Sprintf("/user/installations/%d/repositories?per_page=%d&page=%d", id, pageSize, page)
-		if err := s.fetch(ctx, path, token, &batch); err != nil {
+		if err := s.fetchBounded(ctx, path, token, &batch, remaining); err != nil {
 			return nil, err
 		}
 		if batch.Total == nil || *batch.Total < 0 || (page > 1 && *batch.Total != total) {
 			return nil, errors.New("invalid repository count")
 		}
 		total = *batch.Total
-		if total > remaining {
-			return nil, errRepositoryLimit
-		}
 		if batch.Repositories == nil || len(batch.Repositories) != min(pageSize, total-len(out)) {
 			return nil, errors.New("incomplete repository page")
 		}
@@ -476,6 +487,8 @@ func (s *Server) installationRepositories(ctx context.Context, token string, id 
 }
 
 func (s *Server) choices(ctx context.Context, v session) ([]Choice, error) {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	var list struct {
 		Total         int            `json:"total_count"`
 		Installations []Installation `json:"installations"`
@@ -487,16 +500,15 @@ func (s *Server) choices(ctx context.Context, v session) ([]Choice, error) {
 		return nil, errors.New("installation list exceeds beta limit")
 	}
 	var out []Choice
-	remaining := maxDashboardRepositories
+	remaining := repositoryByteBudget
 	for _, i := range list.Installations {
 		if i.AppID != s.cfg.AppID || i.ID <= 0 || i.Account.ID <= 0 || (i.Account.Type != "User" && i.Account.Type != "Organization") || (i.Account.Type == "User" && i.Account.ID != v.User.ID) {
 			continue
 		}
-		repos, err := s.installationRepositories(ctx, v.Token, i.ID, remaining)
+		repos, err := s.installationRepositories(ctx, v.Token, i.ID, &remaining)
 		if err != nil {
 			return nil, err
 		}
-		remaining -= len(repos)
 		orgAdmin := false
 		if i.Account.Type == "Organization" && (i.Permissions["members"] == "read" || i.Permissions["members"] == "write") {
 			var err error
@@ -521,8 +533,8 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	choices, e := s.choices(r.Context(), v)
 	p := page{Title: "Your repositories", User: &v.User, CSRF: v.CSRF, Choices: choices, ChoicesUnavailable: e != nil, ExtraQueues: queueCatalog(s.cfg.MacOSPreview), MacOSPreview: s.cfg.MacOSPreview}
-	if errors.Is(e, errRepositoryLimit) {
-		p.RepositoryLimitMessage = fmt.Sprintf("Dashboard discovery supports up to %d repositories across installations. Contact support for larger accounts. Signing in again will not change this limit.", maxDashboardRepositories)
+	if errors.Is(e, errRepositoryLimit) || errors.Is(e, context.DeadlineExceeded) {
+		p.RepositoryLimitMessage = "Repository discovery exceeded its time or data budget. Retry the dashboard or contact support if this persists."
 	} else if e != nil {
 		p.Message = "GitHub access could not be verified. Sign in again, or check your App installation permissions."
 	}

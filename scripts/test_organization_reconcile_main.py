@@ -109,7 +109,8 @@ class OrganizationReconcileMain(unittest.TestCase):
             if path == "/app/installations/2/access_tokens":
                 return {"token": "fixture-token"}
             if path == "/installation/repositories?per_page=100&page=1":
-                return {"repositories": [] if getattr(self,'missing_repository',False) else [self.repository]}
+                rows = [] if getattr(self, "missing_repository", False) else [self.repository]
+                return {"repositories": rows, "total_count": len(rows)}
             if path == "/orgs/example/memberships/owner":
                 return {
                     "state": "active", "role": "admin",
