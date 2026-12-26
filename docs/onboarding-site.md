@@ -276,7 +276,7 @@ Optional private enrollment/status JSON fields are `organization_access` (desire
 and `applied_organization_access` (confirmed), with `repository_selection` (`all`
 or `selected`), `repository_ids` (required for selected; empty for all), and
 `workflows` (optional exact refs). Field absence means the legacy policy, never
-all repositories. The site supports at most 100 repositories per installation,
+all repositories. The site supports at most 500 repositories across installations,
 100 selected IDs, and 50 workflow references, within the 64 KiB enrollment request and existing store body
 limits. Other forms retain their 4 KiB limit. An all-repository App installation is required for all-repository access.
 

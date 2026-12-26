@@ -136,25 +136,26 @@ type Server struct {
 	accountUsage []AccountUsage
 }
 type page struct {
-	PublicURL            string
-	AgentGuide           bool
-	AgentAccess          bool
-	AgentTokens          []agentToken
-	NewAgentToken        string
-	AgentExpires         time.Time
-	AgentReady           bool
-	AgentNotice          string
-	Title, Message, CSRF string
-	User                 *User
-	Choices              []Choice
-	ChoicesUnavailable   bool
-	Enrollments          []Enrollment
-	ExtraQueues          []string
-	LoginReady           bool
-	IsAdmin              bool
-	AccountUsage         []AccountUsage
-	AutomaticActivation  bool
-	MacOSPreview         bool
+	PublicURL              string
+	AgentGuide             bool
+	AgentAccess            bool
+	AgentTokens            []agentToken
+	NewAgentToken          string
+	AgentExpires           time.Time
+	AgentReady             bool
+	AgentNotice            string
+	Title, Message, CSRF   string
+	User                   *User
+	Choices                []Choice
+	ChoicesUnavailable     bool
+	RepositoryLimitMessage string
+	Enrollments            []Enrollment
+	ExtraQueues            []string
+	LoginReady             bool
+	IsAdmin                bool
+	AccountUsage           []AccountUsage
+	AutomaticActivation    bool
+	MacOSPreview           bool
 }
 
 func New(c Config) (*Server, error) {
@@ -430,6 +431,50 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, page{Title: "Connect your repositories", Message: "Continue with GitHub to verify your identity and see the repositories available to this App. Installing the App does not automatically activate a runner pool during the beta."})
 }
+
+const maxDashboardRepositories = 500
+
+var errRepositoryLimit = errors.New("repository inventory exceeds dashboard limit")
+
+// Fetch the complete inventory before checking admin access or agent scope.
+// A failed or inconsistent page must never look like a removed repository.
+func (s *Server) installationRepositories(ctx context.Context, token string, id int64, remaining int) ([]Repository, error) {
+	const pageSize = 100
+	var out []Repository
+	seen := make(map[int64]bool)
+	total := -1
+	for page := 1; ; page++ {
+		var batch struct {
+			Total        *int         `json:"total_count"`
+			Repositories []Repository `json:"repositories"`
+		}
+		path := fmt.Sprintf("/user/installations/%d/repositories?per_page=%d&page=%d", id, pageSize, page)
+		if err := s.fetch(ctx, path, token, &batch); err != nil {
+			return nil, err
+		}
+		if batch.Total == nil || *batch.Total < 0 || (page > 1 && *batch.Total != total) {
+			return nil, errors.New("invalid repository count")
+		}
+		total = *batch.Total
+		if total > remaining {
+			return nil, errRepositoryLimit
+		}
+		if batch.Repositories == nil || len(batch.Repositories) != min(pageSize, total-len(out)) {
+			return nil, errors.New("incomplete repository page")
+		}
+		for _, repo := range batch.Repositories {
+			if repo.ID <= 0 || seen[repo.ID] {
+				return nil, errors.New("invalid repository identity")
+			}
+			seen[repo.ID] = true
+		}
+		out = append(out, batch.Repositories...)
+		if len(out) == total {
+			return out, nil
+		}
+	}
+}
+
 func (s *Server) choices(ctx context.Context, v session) ([]Choice, error) {
 	var list struct {
 		Total         int            `json:"total_count"`
@@ -442,20 +487,16 @@ func (s *Server) choices(ctx context.Context, v session) ([]Choice, error) {
 		return nil, errors.New("installation list exceeds beta limit")
 	}
 	var out []Choice
+	remaining := maxDashboardRepositories
 	for _, i := range list.Installations {
 		if i.AppID != s.cfg.AppID || i.ID <= 0 || i.Account.ID <= 0 || (i.Account.Type != "User" && i.Account.Type != "Organization") || (i.Account.Type == "User" && i.Account.ID != v.User.ID) {
 			continue
 		}
-		var repos struct {
-			Total        int          `json:"total_count"`
-			Repositories []Repository `json:"repositories"`
+		repos, err := s.installationRepositories(ctx, v.Token, i.ID, remaining)
+		if err != nil {
+			return nil, err
 		}
-		if e := s.fetch(ctx, fmt.Sprintf("/user/installations/%d/repositories?per_page=100", i.ID), v.Token, &repos); e != nil {
-			return nil, e
-		}
-		if repos.Total > 100 || len(out)+len(repos.Repositories) > 500 {
-			return nil, errors.New("repository list exceeds beta limit")
-		}
+		remaining -= len(repos)
 		orgAdmin := false
 		if i.Account.Type == "Organization" && (i.Permissions["members"] == "read" || i.Permissions["members"] == "write") {
 			var err error
@@ -464,9 +505,9 @@ func (s *Server) choices(ctx context.Context, v session) ([]Choice, error) {
 				return nil, err
 			}
 		}
-		for _, repo := range repos.Repositories {
+		for _, repo := range repos {
 			if repo.ID > 0 && repo.Permissions["admin"] && (v.AgentRepositories == nil || v.AgentRepositories[repo.ID]) {
-				out = append(out, Choice{Installation: i, Repository: repo, OrganizationAdmin: orgAdmin, RepositoryOptions: repos.Repositories})
+				out = append(out, Choice{Installation: i, Repository: repo, OrganizationAdmin: orgAdmin, RepositoryOptions: repos})
 			}
 		}
 	}
@@ -480,7 +521,9 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	choices, e := s.choices(r.Context(), v)
 	p := page{Title: "Your repositories", User: &v.User, CSRF: v.CSRF, Choices: choices, ChoicesUnavailable: e != nil, ExtraQueues: queueCatalog(s.cfg.MacOSPreview), MacOSPreview: s.cfg.MacOSPreview}
-	if e != nil {
+	if errors.Is(e, errRepositoryLimit) {
+		p.RepositoryLimitMessage = fmt.Sprintf("Dashboard discovery supports up to %d repositories across installations. Contact support for larger accounts. Signing in again will not change this limit.", maxDashboardRepositories)
+	} else if e != nil {
 		p.Message = "GitHub access could not be verified. Sign in again, or check your App installation permissions."
 	}
 	s.mu.Lock()

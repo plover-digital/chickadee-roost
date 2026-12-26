@@ -83,8 +83,8 @@ an organization service is absent. enrollment_notice explains setup constraints.
 ## Endpoints
 
 All API responses are JSON. Lists are bounded by the current beta limits
-(100 installations, 100 repositories per installation, 500 choices/enrollments);
-there is no pagination. Oversized GitHub results fail closed.
+(100 installations, 500 repositories across installations, 500 enrollments);
+Roost paginates GitHub results internally. Oversized or incomplete results fail closed.
 GET endpoints also support HEAD. Other methods return 405 with Allow.
 
 GET /api/v1/me
