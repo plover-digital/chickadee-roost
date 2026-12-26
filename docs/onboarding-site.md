@@ -276,8 +276,10 @@ Optional private enrollment/status JSON fields are `organization_access` (desire
 and `applied_organization_access` (confirmed), with `repository_selection` (`all`
 or `selected`), `repository_ids` (required for selected; empty for all), and
 `workflows` (optional exact refs). Field absence means the legacy policy, never
-all repositories. The site supports at most 100 repositories per installation,
-100 selected IDs, and 50 workflow references, within the 64 KiB enrollment request and existing store body
+all repositories. Repository discovery paginates without a fixed repository count.
+Each discovery pass has a 45-second time budget and a 64 MiB data budget.
+Incomplete results cannot authorize enrollment. The site supports at most
+100 selected IDs and 50 workflow references within the 64 KiB enrollment request and existing store body
 limits. Other forms retain their 4 KiB limit. An all-repository App installation is required for all-repository access.
 
 The admission policy may supply `profile_catalog`, a full map of queue labels to

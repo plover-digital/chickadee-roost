@@ -66,20 +66,7 @@ def account_usage_scope(scope, records, jwt, api, now):
     required='administration' if repo else 'organization_self_hosted_runners'
     if installation.get('id')!=iid or type(aid) is not int or aid<=0 or account.get('type')!=kind or account.get('login','').lower()!=owner.lower() or installation.get('suspended_at') or installation.get('permissions',{}).get(required)!='write':raise ValueError('installation identity or permission changed')
     token=api('/app/installations/'+str(iid)+'/access_tokens','POST',jwt,{'permissions':{required:'write','metadata':'read'}})['token']
-    accessible={};page=1
-    while True:
-        listing=api('/installation/repositories?per_page=100&page='+str(page),token=token)
-        repositories=listing['repositories']
-        if not isinstance(repositories,list) or len(repositories)>100:raise ValueError('invalid repository list')
-        for item in repositories:
-            rid=item['id']
-            if type(rid) is not int or rid<=0 or rid in accessible:raise ValueError('invalid repository identity')
-            accessible[rid]=item
-        # Bounded accessible installation inventory; never silently truncate.
-        if len(accessible)>1000:raise ValueError('installation repository inventory exceeds limit')
-        if len(repositories)<100:break
-        page+=1
-        if page>10:raise ValueError('installation repository inventory exceeds limit')
+    accessible={item['id']:item for item in admit.installation_repositories(api,token)}
     if repo:
         selected=[api('/repos/'+owner+'/'+repo,token=token)]
         if selected[0].get('full_name','').lower()!=(owner+'/'+repo).lower():raise ValueError('repository identity changed')
@@ -96,12 +83,12 @@ def account_usage_scope(scope, records, jwt, api, now):
             listing=api(base+'/repositories?per_page=100',token=token)
             selected=listing['repositories']
             if type(listing.get('total_count')) is not int or listing['total_count']!=len(selected):raise ValueError('selected ACL incomplete')
-    if not isinstance(selected,list) or not 1<=len(selected)<=100:raise ValueError('invalid selected ACL size')
-    ids=[]
+    if not isinstance(selected,list) or not selected or (len(selected)>100 and (repo or group['visibility']!='all')):raise ValueError('invalid selected ACL size')
+    ids=set()
     for item in selected:
         rid=item['id']
         if type(rid) is not int or rid<=0 or rid in ids or rid not in accessible or item.get('owner',{}).get('id')!=aid or accessible[rid].get('owner',{}).get('id')!=aid:raise ValueError('selected ACL outside installation or account')
-        ids.append(rid)
+        ids.add(rid)
     return {**({'repository_selection':'all'} if not repo and group['visibility']=='all' else {}),'installation_id':iid,'account_id':aid,'account_type':kind,'repository_ids':sorted(ids),'observed_at':now.isoformat(),'usage':usage_days(records,scope['github_url'],now)}
 
 
@@ -554,12 +541,8 @@ def main():
                 if owner_required:
                     permissions['members']='read'
                 token=admit.setup.api('/app/installations/'+str(entry['installation_id'])+'/access_tokens','POST',jwt,{'permissions':permissions})['token']
-                found=False
-                for page in range(1,11):
-                    listing=admit.setup.api('/installation/repositories?per_page=100&page='+str(page),token=token)
-                    found=any(r['id']==entry['repository']['id'] and r['full_name']==entry['repository']['full_name'] for r in listing['repositories'])
-                    if found or len(listing['repositories'])<100:break
-                if not found and len(listing['repositories'])==100:raise RuntimeError('repository verification exceeded page limit')
+                found=any(r['id']==entry['repository']['id'] and r['full_name']==entry['repository']['full_name']
+                          for r in admit.installation_repositories(admit.setup.api,token))
                 revoked=not found and not owner_required
                 if not revoked and (scope_name(entry) in authenticated_scopes or owner_required) and entry['account']['type']=='Organization':
                     admin_missing=not (admit.current_organization_owner(entry,token) if owner_required else admit.current_repository_admin(entry,token))

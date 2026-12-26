@@ -17,7 +17,7 @@ class AccountUsageTests(unittest.TestCase):
     def api(self,path,*args,**kw):
         if path=='/app/installations/11':return {'id':11,'account':{'id':22,'type':'Organization','login':'example'},'permissions':{'organization_self_hosted_runners':'write'}}
         if path.endswith('/access_tokens'):return {'token':'fixture-not-secret'}
-        if path.startswith('/installation/repositories'):return {'repositories':self.accessible}
+        if path.startswith('/installation/repositories'):return {'repositories':self.accessible,'total_count':len(self.accessible)}
         if path.endswith('/repositories?per_page=100'):return {'repositories':self.selected,'total_count':len(self.selected)}
         if path.endswith('/runner-groups/4'):return {'id':4,'visibility':self.visibility}
         raise AssertionError(path)
@@ -40,6 +40,19 @@ class AccountUsageTests(unittest.TestCase):
         self.assertEqual(result[0]['repository_ids'],[42])
         self.repo['owner']['id']=99
         self.assertEqual(m.collect_account_usage({'scopes':{'primary':self.scope}},[], 'fixture',api,self.now),[])
+    def test_large_all_repository_usage(self):
+        self.visibility='all'
+        def api(path,*args,**kwargs):
+            if path.startswith('/installation/repositories'):
+                page=int(path.split('page=')[-1])
+                return {'total_count':1101, 'repositories':[
+                    {'id':i,'owner':{'id':22}} for i in range(100*(page-1)+1,min(1101,page*100)+1)]}
+            value=self.api(path,*args,**kwargs)
+            if path=='/app/installations/11':value['repository_selection']='all'
+            return value
+        result=m.account_usage_scope(self.scope,[], 'fixture',api,self.now)
+        self.assertEqual(result['repository_ids'],list(range(1,1102)))
+
     def test_acl_failure_omits_no_intersection(self):
         self.selected.append({'id':43,'owner':{'id':22}})
         self.assertEqual(self.collect(),[])
@@ -102,10 +115,32 @@ class AccountUsageTests(unittest.TestCase):
         def api(path,*a,**kw):
             if path=='/app/installations/11':return {'id':11,'account':{'id':22,'type':'User','login':'person'},'permissions':{'administration':'write'}}
             if path.endswith('/access_tokens'):return {'token':'fixture'}
-            if path.startswith('/installation/repositories'):return {'repositories':[repo]}
+            if path.startswith('/installation/repositories'):return {'repositories':[repo],'total_count':1}
             if path=='/repos/person/project':return repo
             raise AssertionError(path)
         v=m.account_usage_scope(scope,[],'fixture',api,self.now)
         self.assertEqual(v['account_type'],'User');self.assertEqual(v['repository_ids'],[42])
+
+
+class RepositoryPaginationTests(unittest.TestCase):
+    def test_multiple_pages_and_exact_boundary(self):
+        for count in (0, 100, 501, 1000, 1101):
+            calls = []
+            def api(path, token):
+                page = int(path.split('page=')[-1])
+                calls.append(page)
+                return {'total_count': count, 'repositories': [
+                    {'id': i} for i in range(1 + 100*(page-1), min(count, page*100)+1)]}
+            rows = list(m.admit.installation_repositories(api, 'fixture'))
+            self.assertEqual(len(rows), count)
+            self.assertEqual(len(calls), max(1, (count+99)//100))
+
+    def test_partial_pages_are_not_revocation(self):
+        for last in ([], [{'id': 1}], [{'id': 0}]):
+            def api(path, token):
+                rows = [{'id': i} for i in range(1,101)] if path.endswith('page=1') else last
+                return {'total_count':101, 'repositories':rows}
+            with self.assertRaises(ValueError):
+                list(m.admit.installation_repositories(api, 'fixture'))
 
 if __name__=='__main__':unittest.main()
