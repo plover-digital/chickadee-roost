@@ -58,3 +58,22 @@ func TestResourceSummaryUsageRoundtrip(t *testing.T) {
 		t.Fatal("resource roundtrip", err)
 	}
 }
+
+func TestExpiredBatchReplayDoesNotResurrectRows(t *testing.T) {
+	dir := t.TempDir()
+	rows := sampleBatch(3)
+	rows[0].Reserved = rows[0].Reserved.AddDate(0, 0, 31)
+	rows[0].Completed = rows[0].Completed.AddDate(0, 0, 31)
+	if err := AppendBatch(dir, rows); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(filepath.Join(dir, "usage.json"))
+	if err := AppendBatch(dir, rows[1:]); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(dir)
+	after, _ := os.Stat(filepath.Join(dir, "usage.json"))
+	if err != nil || len(got) != 1 || got[0].ID != rows[0].ID || !os.SameFile(before, after) {
+		t.Fatal("expired records returned")
+	}
+}

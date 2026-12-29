@@ -314,3 +314,40 @@ from a 404, release quota early, replay credentials or change the reserved
 profile. Missing hosts, identity changes or failed reservation recovery retain
 quota until authoritative reconciliation is possible. Worker profile/generation
 changes still require resolving outstanding assignments first.
+
+### Saturated worker journals
+
+Worker API v1 inventory holds at most 1,024 records. Roost excludes full
+inventories from warm and cold placement even when a legacy worker still
+advertises capacity. A lost Reserve response normally retains quota.
+A credential-free, unbound intent can be retired only after an authenticated
+not-found response and matching drained, empty worker capacity with a full
+set of distinct terminal tombstones for the same generation, excluding that
+assignment. These tombstones are immutable until generation rotation fences
+the old requests. Roost persists the retirement before scheduling more work.
+No VM usage or completion credit is created. A partition, stale profile,
+missing proof or uncertain credential state keeps the assignment accounted.
+Rotation still requires operator action.
+
+### Broker history and restart
+
+The broker writes completed VM usage before compacting the active journal at
+2,048 assignments or 4 MiB. This also runs at startup before new placement.
+Only completed, VM-bound, credential-certain records older than ten minutes
+and below their queue's highest durable demand revision can move. The latest
+revision and its credits survive restart. Unresolved work remains in the
+active snapshot and continues counting against limits.
+
+The broker syncs private v1 snapshots named `completed-<sha256>.json` before
+replacing `assignments.json`. Keep the entire directory backed up. A crash
+may leave overlapping history. Audit readers must deduplicate by assignment
+ID and reject conflicting identities. Only the active file drives recovery.
+The usage ledger uses a rolling 30-day window measured from the latest
+completion, including on out-of-order replay. History files are never
+automatically deleted. Monitor storage, active journal and usage size. Both
+live files retain their 8 MiB and 10,000-row safety bounds.
+
+Broker configuration, journal and worker API remain v1. Upgrade offline
+history consumers before restarting the single broker. Verify queue
+initialization and worker coverage. Roll back with the prior compatible
+broker and current state, preserving all segments and newer work.

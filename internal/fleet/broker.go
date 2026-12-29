@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -164,6 +165,7 @@ func (b *Broker) Sync(ctx context.Context, demands []Demand, workers map[string]
 		inventory[id] = snapshot
 	}
 	idleCandidates := []int{}
+	retired := map[string]bool{}
 	for i := range b.assignments {
 		a := b.assignments[i]
 		if a.Phase == Complete {
@@ -176,6 +178,14 @@ func (b *Broker) Sync(ctx context.Context, demands []Demand, workers map[string]
 		}
 		record, err := worker.Status(ctx, a.ID)
 		if err != nil {
+			if errors.Is(err, ErrNotFound) && a.Phase == Intent && len(snapshot.Records) >= workerJournalLimit {
+				// Do not replay Reserve on a saturated journal. Only a fenced,
+				// entirely terminal generation proves a delayed request cannot land.
+				if fullJournalExcludes(a, snapshot) {
+					retired[a.ID] = true
+				}
+				continue
+			}
 			// Reserve is idempotent and has no credentials; replay only an authenticated
 			// definitive absence, never an unknown status or a credential intent.
 			if current, eligible := eligibleDemand[a.QueueID]; errors.Is(err, ErrNotFound) && a.Phase == Intent && eligible && sameProfile(a.Profile, current.Profile) && scopeKey(a.ScopeURL) == scopeKey(current.ScopeURL) && a.Label == current.Label {
@@ -265,6 +275,14 @@ func (b *Broker) Sync(ctx context.Context, demands []Demand, workers map[string]
 	}
 	if err := b.scheduleIdleChecks(ctx, idleCandidates, backends, time.Now()); err != nil {
 		return err
+	}
+	// Finish index-based reconciliation before compacting. Never create a
+	// usage record or completion credit for an assignment that never bound.
+	if len(retired) > 0 {
+		b.assignments = slices.DeleteFunc(b.assignments, func(a Assignment) bool { return retired[a.ID] })
+		if err := b.persist(); err != nil {
+			return err
+		}
 	}
 	// Missing reservation records do not prove that capacity is unowned: an
 	// earlier timed-out Reserve may still be committing. Avoid binding more
@@ -366,7 +384,7 @@ func (b *Broker) place(p Profile, snapshots map[string]Inventory, ids []string) 
 	for _, warm := range []bool{true, false} {
 		for _, id := range ids {
 			s, ok := snapshots[id]
-			if !ok || s.Draining {
+			if !ok || s.Draining || len(s.Records) >= workerJournalLimit {
 				continue
 			}
 			for _, profile := range s.Profiles {
