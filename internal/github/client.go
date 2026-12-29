@@ -78,28 +78,35 @@ func newClient(ctx context.Context, c dispatch.Queue, create bool) (*Client, err
 	client.SetID = set.ID
 	return client, nil
 }
-func initialize(c dispatch.Queue) (*Client, error) {
+func appOptions(c dispatch.Queue) (scaleset.ClientWithGitHubAppConfig, error) {
 	u, e := url.Parse(c.GitHubURL)
 	if e != nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("prototype supports https://github.com org/repo scopes")
+		return scaleset.ClientWithGitHubAppConfig{}, fmt.Errorf("prototype supports https://github.com org/repo scopes")
 	}
 	p := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(p) < 1 || len(p) > 2 || p[0] == "" || p[0] == "enterprises" {
-		return nil, fmt.Errorf("use repository or organization scope")
+		return scaleset.ClientWithGitHubAppConfig{}, fmt.Errorf("use repository or organization scope")
 	}
 	info, e := os.Stat(c.KeyFile)
 	if e != nil {
-		return nil, e
+		return scaleset.ClientWithGitHubAppConfig{}, e
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, fmt.Errorf("App key must be a regular file with mode 0600")
+		return scaleset.ClientWithGitHubAppConfig{}, fmt.Errorf("App key must be a regular file with mode 0600")
 	}
 	key, e := os.ReadFile(c.KeyFile)
 	if e != nil {
-		return nil, e
+		return scaleset.ClientWithGitHubAppConfig{}, e
 	}
 	// Do not replay non-idempotent JIT creation after an ambiguous HTTP failure.
-	appConfig := scaleset.ClientWithGitHubAppConfig{GitHubConfigURL: c.GitHubURL, GitHubAppAuth: scaleset.GitHubAppAuth{ClientID: c.ClientID, InstallationID: c.InstallationID, PrivateKey: string(key)}, SystemInfo: scaleset.SystemInfo{System: "chickadee", Version: "prototype"}}
+	return scaleset.ClientWithGitHubAppConfig{GitHubConfigURL: c.GitHubURL, GitHubAppAuth: scaleset.GitHubAppAuth{ClientID: c.ClientID, InstallationID: c.InstallationID, PrivateKey: string(key)}, SystemInfo: scaleset.SystemInfo{System: "chickadee", Version: "prototype"}}, nil
+}
+
+func initialize(c dispatch.Queue) (*Client, error) {
+	appConfig, e := appOptions(c)
+	if e != nil {
+		return nil, e
+	}
 	api, e := scaleset.NewClientWithGitHubApp(appConfig, scaleset.WithTimeout(65*time.Second), scaleset.WithRetryMax(0))
 	if e != nil {
 		return nil, fmt.Errorf("App client initialization failed")

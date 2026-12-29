@@ -44,7 +44,20 @@ func main() {
 	catalog := flag.String("catalog", "/etc/chickadee/config.json", "operator queue catalog")
 	path := flag.String("fleet", "/etc/chickadee/fleet.json", "private authenticated fleet configuration")
 	check := flag.Bool("check", false, "validate configuration without GitHub or worker operations")
+	pin := flag.String("observation-backend", "", "original client:installation:group:set identity for observation")
+	var observation *string
+	flag.Func("observe-registration", "offline read-only GitHub check for a completed uncertain assignment ID", func(id string) error {
+		if observation != nil || !assignmentPattern.MatchString(id) {
+			return errors.New("expected one assignment ID")
+		}
+		observation = &id
+		return nil
+	})
 	flag.Parse()
+	if flag.NArg() != 0 || (observation != nil) != (*pin != "") || observation != nil && *check {
+		slog.Error("invalid observation arguments")
+		os.Exit(1)
+	}
 	c, e := dispatch.LoadFleet(*path)
 	if e == nil {
 		_, _, e = dispatch.LoadCatalog(*catalog, c.ImageDigests)
@@ -59,6 +72,14 @@ func main() {
 	if os.Geteuid() == 0 {
 		slog.Error("Run Roost as the unprivileged service account")
 		os.Exit(1)
+	}
+	if observation != nil {
+		if err := observeRegistration(*catalog, c, *observation, *pin); err != nil {
+			slog.Error("registration absence not confirmed")
+			os.Exit(1)
+		}
+		slog.Info("post-guard observation saved; assignment history unchanged")
+		return
 	}
 	if e = run(*catalog, c); e != nil && !errors.Is(e, context.Canceled) {
 		slog.Error("Fleet broker stopped", "reason", e.Error())

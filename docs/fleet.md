@@ -283,3 +283,34 @@ from a 404, release quota early, replay credentials or change the reserved
 profile. Missing hosts, identity changes or failed reservation recovery retain
 quota until authoritative reconciliation is possible. Worker profile/generation
 changes still require resolving outstanding assignments first.
+
+### Offline registration observation (experimental)
+
+Use the unprivileged broker binary with both
+`-observe-registration <assignment-id>` and
+`-observation-backend <client-id>:<installation-id>:<runner-group-id>:<scale-set-id>`.
+Obtain the original identity from independent trusted records. The queue archive
+is mutable and cannot establish historical identity by itself. If that identity
+cannot be established, leave the assignment unresolved.
+
+This mode needs exclusive broker state ownership and GitHub connectivity.
+Plan a controlled broker stop and retain fallback capacity. The command refuses
+a busy lock, noncanonical broker state, mismatched generation or backend,
+and any assignment except a completed, credential-uncertain execution strictly
+past the ten-minute guard. It uses the existing App authentication exchanges
+and reads the scale set and runner name. It opens no listener, issues no JIT
+configuration and never removes runners. An explicit empty result is required.
+
+On success, the broker atomically writes a private version 1 observation to
+`registration-absence-<assignment-id>.json` in its state directory. It binds
+the assignment, VM, worker generation, queue, backend and observation times.
+A successful repeat replaces the previous observation. A failed command must
+never be treated as confirmation, even if a file exists. This point-in-time
+record cannot establish permanent absence or authorize journal rotation.
+No consumer is enabled. The original uncertainty and check timestamps remain
+unchanged. Broker journal, configuration and worker API stay at v1.
+
+Stage with fixture state first. Verify the release includes existing placement
+protections before any rollout. Restart the original broker after the offline
+check and verify fallback dispatch. For rollback use the prior binary with the
+same state and retain any observations for audit. Older binaries ignore them.

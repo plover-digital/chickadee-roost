@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+const RegistrationGuard = 10 * time.Minute
+
 const maxRegistrationChecks = 2
 
 type registrationCheck struct {
@@ -47,7 +49,7 @@ func (b *Broker) finishRegistrationChecks() error {
 func (b *Broker) scheduleRegistrationChecks(ctx context.Context, backends map[string]Backend, now time.Time) error {
 	candidates := []int{}
 	for i, a := range b.assignments {
-		if a.Phase == Terminal || a.Phase == Complete && a.CredentialUncertain && now.Sub(a.CompletedAt) <= 10*time.Minute {
+		if a.Phase == Terminal || a.Phase == Complete && a.CredentialUncertain && now.Sub(a.CompletedAt) <= RegistrationGuard {
 			candidates = append(candidates, i)
 		}
 	}

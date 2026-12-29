@@ -18,6 +18,16 @@ type journal struct {
 }
 
 func Open(dir, brokerID string, limits Limits) (*Broker, error) {
+	return openJournal(dir, brokerID, limits, false)
+}
+
+// OpenForObservation also requires the exact current broker encoding. This
+// rejects duplicate keys without changing normal recovery of older journals.
+func OpenForObservation(dir, brokerID string, limits Limits) (*Broker, error) {
+	return openJournal(dir, brokerID, limits, true)
+}
+
+func openJournal(dir, brokerID string, limits Limits, strict bool) (*Broker, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" || brokerID == "" || limits.MaxVMs < 1 || limits.MaxCPUs < 1 || limits.MaxMemoryMiB < 512 {
 		return nil, errors.New("invalid broker configuration")
 	}
@@ -56,6 +66,13 @@ func Open(dir, brokerID string, limits Limits) (*Broker, error) {
 		if len(data) > 8<<20 || decoder.Decode(&state) != nil || decoder.Decode(new(any)) != io.EOF || state.Version != 1 || state.BrokerID != brokerID || len(state.Assignments) > 10000 {
 			b.Close()
 			return nil, errors.New("invalid broker journal")
+		}
+		if strict {
+			canonical, e := json.Marshal(state)
+			if e != nil || !bytes.Equal(data, canonical) {
+				b.Close()
+				return nil, errors.New("ambiguous assignment journal")
+			}
 		}
 		seen := map[string]bool{}
 		for _, a := range state.Assignments {
