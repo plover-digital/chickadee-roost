@@ -57,6 +57,16 @@ type lookupProof struct {
 	setSeen, confirmed, failed bool
 }
 
+// Even an empty or repeated pagination field makes completeness ambiguous.
+func paginationMarker(h http.Header) bool {
+	for key := range h {
+		if strings.EqualFold(key, "Link") || strings.EqualFold(key, "X-MS-ContinuationToken") {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *lookupProof) inspect(_ retryablehttp.Logger, res *http.Response) {
 	req := res.Request
 	if req.Method != http.MethodGet {
@@ -69,7 +79,8 @@ func (p *lookupProof) inspect(_ retryablehttp.Logger, res *http.Response) {
 	res.Body.Close()
 	// Keep malformed lists away from the SDK, which indexes value[0] on count=1.
 	res.Body = io.NopCloser(bytes.NewReader(nil))
-	if p.failed || err != nil || len(raw) > 1<<20 || res.StatusCode != 200 || req.URL.Scheme != "https" || res.Header.Get("X-MS-ContinuationToken") != "" || res.Header.Get("Link") != "" {
+	if p.failed || err != nil || len(raw) > 1<<20 || res.StatusCode != 200 || req.URL.Scheme != "https" ||
+		paginationMarker(res.Header) || paginationMarker(res.Trailer) {
 		p.failed = true
 		return
 	}

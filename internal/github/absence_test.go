@@ -76,3 +76,53 @@ func TestObservationSDK(t *testing.T) {
 		})
 	}
 }
+
+// Populate trailers only at EOF, as net/http does on the wire.
+type observationReader struct {
+	io.Reader
+	atEOF func()
+}
+
+func (r observationReader) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	if err == io.EOF {
+		r.atEOF()
+	}
+	return n, err
+}
+
+func TestObservationRejectsPagination(t *testing.T) {
+	for _, stage := range []string{"set", "runner"} {
+		for _, key := range []string{"Link", "X-MS-ContinuationToken"} {
+			for _, location := range []string{"header", "trailer"} {
+				for _, values := range [][]string{{""}, {"", "next"}, {"next", "next"}} {
+					t.Run(stage+"/"+key+"/"+location+"/"+strings.Join(values, "-"), func(t *testing.T) {
+						p := lookupProof{setPath: "/sets/3", name: "runner"}
+						path, body := "/sets/3", `{"id":3}`
+						if stage == "runner" {
+							p.setSeen = true
+							path, body = "/_apis/distributedtask/pools/0/agents?agentName=runner", `{"count":0,"value":[]}`
+						}
+						req, err := http.NewRequest(http.MethodGet, "https://actions.invalid"+path, nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						res := &http.Response{Request: req, StatusCode: 200, Header: http.Header{}, Trailer: http.Header{}}
+						if location == "header" {
+							res.Header[key] = values
+						}
+						res.Body = io.NopCloser(observationReader{strings.NewReader(body), func() {
+							if location == "trailer" {
+								res.Trailer[key] = values
+							}
+						}})
+						p.inspect(nil, res)
+						if !p.failed || p.confirmed || stage == "set" && p.setSeen {
+							t.Fatal("accepted incomplete result")
+						}
+					})
+				}
+			}
+		}
+	}
+}
