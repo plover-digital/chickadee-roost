@@ -73,6 +73,10 @@ func run(path string, c dispatch.FleetConfig) error {
 		return e
 	}
 	defer broker.Close()
+	// Make room before the first sync even on an upgrade near the old limit.
+	if err := accountAndArchive(broker, c.StatusDir, broker.Assignments()); err != nil {
+		return err
+	}
 	archives := map[string]archivedBackend{}
 	if data, err := os.ReadFile(filepath.Join(c.StateDir, "backend-identities.json")); err == nil {
 		if len(data) > 2<<20 || json.Unmarshal(data, &archives) != nil {
@@ -330,14 +334,8 @@ func run(path string, c dispatch.FleetConfig) error {
 				demands[key] = d
 			}
 			assignments := broker.Assignments()
-			var completed []usage.Record
-			for _, a := range assignments {
-				if a.Phase == fleet.Complete {
-					completed = append(completed, usage.Record{ID: a.ID, Scope: a.ScopeURL, Label: a.Label, Reserved: a.ReservedAt, Completed: a.CompletedAt, Resources: a.Resources, CPUs: a.Profile.CPUs, MemoryMiB: a.Profile.MemoryMiB})
-				}
-			}
-			if e = usage.AppendBatch(c.StatusDir, completed); e != nil {
-				return fmt.Errorf("usage persistence failed")
+			if err := accountAndArchive(broker, c.StatusDir, assignments); err != nil {
+				return err
 			}
 			initialized := map[string]bool{}
 			for key := range polls {
@@ -460,4 +458,17 @@ func prepareQueue(ctx context.Context, q dispatch.Queue, retries map[string]queu
 	}
 	delete(retries, q.Key)
 	return client, nil
+}
+
+func accountAndArchive(broker *fleet.Broker, dir string, assignments []fleet.Assignment) error {
+	var completed []usage.Record
+	for _, a := range assignments {
+		if a.Phase == fleet.Complete {
+			completed = append(completed, usage.Record{ID: a.ID, Scope: a.ScopeURL, Label: a.Label, Reserved: a.ReservedAt, Completed: a.CompletedAt, Resources: a.Resources, CPUs: a.Profile.CPUs, MemoryMiB: a.Profile.MemoryMiB})
+		}
+	}
+	if err := usage.AppendBatch(dir, completed); err != nil {
+		return fmt.Errorf("usage persistence failed")
+	}
+	return broker.ArchiveSettled(time.Now())
 }

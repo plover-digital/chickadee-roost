@@ -105,7 +105,11 @@ func (b *Broker) save() error {
 	if len(data) > 8<<20 {
 		return errors.New("broker journal capacity reached")
 	}
-	file, err := os.CreateTemp(b.dir, ".assignments-")
+	return writeSnapshot(b.dir, "assignments.json", data)
+}
+
+func writeSnapshot(dir, name string, data []byte) error {
+	file, err := os.CreateTemp(dir, ".assignments-")
 	if err != nil {
 		return err
 	}
@@ -121,10 +125,10 @@ func (b *Broker) save() error {
 	if err = file.Close(); err != nil {
 		return err
 	}
-	if err = os.Rename(file.Name(), filepath.Join(b.dir, "assignments.json")); err != nil {
+	if err = os.Rename(file.Name(), filepath.Join(dir, name)); err != nil {
 		return err
 	}
-	directory, err := os.Open(b.dir)
+	directory, err := os.Open(dir)
 	if err != nil {
 		return err
 	}

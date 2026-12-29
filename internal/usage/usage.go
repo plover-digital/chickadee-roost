@@ -69,28 +69,36 @@ func AppendBatch(dir string, batch []Record) error {
 	if err != nil {
 		return err
 	}
-	seen := make(map[string]bool, len(kept))
-	for _, old := range kept {
-		seen[old.ID] = true
+	// Use one high-water mark for the entire replay. Historical completions
+	// may arrive out of order or be replayed after their ledger rows expire.
+	var latest time.Time
+	for _, rows := range [][]Record{kept, batch} {
+		for _, r := range rows {
+			if r.Completed.After(latest) {
+				latest = r.Completed
+			}
+		}
 	}
-	changed := false
-	for _, record := range batch {
-		if seen[record.ID] {
+	cutoff := latest.UTC().AddDate(0, 0, -30)
+	seen := make(map[string]bool, len(kept))
+	live := kept[:0]
+	for _, old := range kept {
+		if old.Completed.Before(cutoff) {
 			continue
 		}
-		cutoff := record.Completed.AddDate(0, 0, -30)
-		live := kept[:0]
-		for _, old := range kept {
-			if old.Completed.Before(cutoff) {
-				delete(seen, old.ID)
-				continue
-			}
-			live = append(live, old)
+		seen[old.ID] = true
+		live = append(live, old)
+	}
+	changed := len(live) != len(kept)
+	kept = live
+	for _, record := range batch {
+		if record.Completed.Before(cutoff) || seen[record.ID] {
+			continue
 		}
-		if len(live) >= 10000 {
+		if len(kept) >= 10000 {
 			return errors.New("usage store capacity reached")
 		}
-		kept = append(live, record)
+		kept = append(kept, record)
 		seen[record.ID] = true
 		changed = true
 	}
