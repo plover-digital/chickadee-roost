@@ -283,3 +283,17 @@ from a 404, release quota early, replay credentials or change the reserved
 profile. Missing hosts, identity changes or failed reservation recovery retain
 quota until authoritative reconciliation is possible. Worker profile/generation
 changes still require resolving outstanding assignments first.
+
+### Saturated worker journals
+
+Worker API v1 inventory holds at most 1,024 records. Roost excludes full
+inventories from warm and cold placement even when a legacy worker still
+advertises capacity. A lost Reserve response normally retains quota.
+A credential-free, unbound intent can be retired only after an authenticated
+not-found response and matching drained, empty worker capacity with a full
+set of distinct terminal tombstones for the same generation, excluding that
+assignment. These tombstones are immutable until generation rotation fences
+the old requests. Roost persists the retirement before scheduling more work.
+No VM usage or completion credit is created. A partition, stale profile,
+missing proof or uncertain credential state keeps the assignment accounted.
+Rotation still requires operator action.
